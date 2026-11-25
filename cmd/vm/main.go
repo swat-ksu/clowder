@@ -7,6 +7,8 @@ import (
 	"syscall"
 
 	"charm.land/log/v2"
+
+	"clowder/internal/vm"
 )
 
 func main() {
@@ -23,19 +25,17 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("creating tempdir: %w", err)
 	}
-
 	defer os.RemoveAll(tmpdir)
 
-	data, err := PullData(tmpdir)
+	data, err := vm.PullData(tmpdir)
 	if err != nil {
 		return fmt.Errorf("pulling data: %w", err)
 	}
 
-	hypervisor, err := NewHypervisor(tmpdir)
+	hypervisor, err := vm.NewHypervisor(tmpdir)
 	if err != nil {
 		return fmt.Errorf("creating hypervisor: %w", err)
 	}
-
 	defer hypervisor.Close()
 
 	if err := hypervisor.Run(data); err != nil {

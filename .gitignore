@@ -1,2 +1,8 @@
 # Generated SSH Keys
 .ssh
+
+# Binaries
+bin/
+
+# OS Stuff
+.DS_Store

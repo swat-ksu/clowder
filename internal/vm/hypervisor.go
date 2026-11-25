@@ -1,4 +1,4 @@
-package main
+package vm
 
 import (
 	"context"
@@ -12,60 +12,8 @@ import (
 
 	"charm.land/log/v2"
 
-	"github.com/google/go-containerregistry/pkg/authn"
-	"github.com/google/go-containerregistry/pkg/name"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/mutate"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-
-	"clowder/api"
+	"clowder/internal/api"
 )
-
-type VmData struct {
-	rootfs string
-	cfg    *v1.ConfigFile
-}
-
-func PullData(tmpdir string) (*VmData, error) {
-	ref, err := name.ParseReference("alpine:latest")
-	if err != nil {
-		return nil, fmt.Errorf("parsing reference: %w", err)
-	}
-
-	img, err := remote.Image(ref, remote.WithAuthFromKeychain(authn.DefaultKeychain))
-	if err != nil {
-		return nil, fmt.Errorf("fetching image: %w", err)
-	}
-
-	cfg, err := img.ConfigFile()
-	if err != nil {
-		return nil, fmt.Errorf("getting config: %w", err)
-	}
-
-	reader := mutate.Extract(img)
-	defer reader.Close()
-
-	rootfs := filepath.Join(tmpdir, "root.ext4")
-
-	truncate := exec.Command("truncate", "-s", "1G", rootfs)
-	truncate.Stdout = os.Stdout
-	truncate.Stderr = os.Stderr
-
-	if err := truncate.Run(); err != nil {
-		return nil, fmt.Errorf("creating .ext4: %w", err)
-	}
-
-	mkfs := exec.Command("mkfs.ext4", "-d", "-", rootfs)
-	mkfs.Stdin = reader
-	mkfs.Stdout = os.Stdout
-	mkfs.Stderr = os.Stderr
-
-	if err := mkfs.Run(); err != nil {
-		return nil, fmt.Errorf("extracting .ext4: %w", err)
-	}
-
-	return &VmData{rootfs, cfg}, nil
-}
 
 type Hypervisor struct {
 	cmd    *exec.Cmd
@@ -157,11 +105,19 @@ func (h *Hypervisor) Run(data *VmData) error {
 		Disks: &[]api.DiskConfig{
 			{
 				ImageType: new(api.ImageTypeRaw),
+				Path:      new(data.initfs),
+			},
+			{
+				ImageType: new(api.ImageTypeRaw),
 				Path:      new(data.rootfs),
 			},
 		},
+		Vsock: &api.VsockConfig{
+			Cid:    3,
+			Socket: "channel.vsock",
+		},
 		Payload: api.PayloadConfig{
-			Cmdline: new("console=hvc0 root=/dev/vda1 rw init=/bin/sh"),
+			Cmdline: new("console=hvc0 root=/dev/vda rw init=/clowder/init"),
 			Kernel:  new(os.Getenv("KERNEL")),
 		},
 	}
