@@ -23,7 +23,7 @@ type VmData struct {
 	cfg    *v1.ConfigFile
 }
 
-func PullData(tmpdir string) (*VmData, error) {
+func MakeVmData(tmpdir string) (*VmData, error) {
 	ref, err := name.ParseReference("alpine:latest")
 	if err != nil {
 		return nil, fmt.Errorf("parsing reference: %w", err)

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"syscall"
 	"time"
@@ -28,28 +29,40 @@ func setupMounts() {
 	mountFS("/dev", "devtmpfs", "devtmpfs")
 }
 
+func switchRoot() {
+	// Mount /dev/vdb
+	// syscall.Chroot()
+}
+
 func main() {
 	setupMounts()
+	switchRoot()
 
-	listener, err := vsock.Listen(4321, nil)
+	conn, err := vsock.Dial(2, 4321, nil)
 	if err != nil {
-		log.Fatal("vsock listen", "error", err)
+		log.Fatal("dial", "error", err)
 	}
-	defer listener.Close()
 
-	log.Printf("Guest listening on VSOCK port %d", 4321)
+	log.Print("Connected", "address", conn.RemoteAddr())
 
-	conn, err := listener.Accept()
-	if err != nil {
-		log.Fatal("vsock accept", "error", err)
+	if err := handle(conn); err != nil {
+		log.Fatal("handle", "error", err)
 	}
+}
+
+func handle(conn net.Conn) error {
 	defer conn.Close()
 
-	log.Print("Host connected")
+	// f, err := pty.Start(exec.Command("/bin/sh"))
+	// if err != nil {
+	// 	return err
+	// }
+	// defer f.Close()
 
 	for {
-		if _, err := conn.Write([]byte("hello server\n")); err != nil {
-			log.Fatal("conn write", "error", err)
+		_, err := conn.Write([]byte("hello"))
+		if err != nil {
+			return err
 		}
 
 		time.Sleep(time.Second)

@@ -77,7 +77,7 @@ func NewHypervisor(tmpdir string) (hypervisor *Hypervisor, err error) {
 	return &Hypervisor{cmd, client}, nil
 }
 
-func (h *Hypervisor) Run(data *VmData) error {
+func (h *Hypervisor) Run(tmpdir string, data *VmData) error {
 	ctx := context.Background()
 
 	ping, err := h.client.GetVmmPingWithResponse(ctx)
@@ -90,10 +90,38 @@ func (h *Hypervisor) Run(data *VmData) error {
 
 	log.Print("ping", "data", ping.JSON200)
 
+	vsockPath := filepath.Join(tmpdir, "channel.sock_4321")
+
+	listener, err := net.Listen("unix", vsockPath)
+	if err != nil {
+		return fmt.Errorf("listening on %v: %w", vsockPath, err)
+	}
+
+	go func() error {
+		defer listener.Close()
+
+		conn, err := listener.Accept()
+		if err != nil {
+			return fmt.Errorf("accepting vsock connection: %w", err)
+		}
+		defer conn.Close()
+
+		buf := make([]byte, 1024)
+
+		for {
+			n, err := conn.Read(buf)
+			if err != nil {
+				return fmt.Errorf("reading vsock connection: %w", err)
+			}
+
+			fmt.Printf("Received: %s\n", string(buf[:n]))
+		}
+	}()
+
 	body := api.CreateVMJSONRequestBody{
 		Console: &api.ConsoleConfig{
 			Mode:   api.ConsoleModeSocket,
-			Socket: new("console.sock"),
+			Socket: new(filepath.Join(tmpdir, "console.sock")),
 		},
 		Cpus: &api.CpusConfig{
 			BootVcpus: 1,
@@ -114,7 +142,7 @@ func (h *Hypervisor) Run(data *VmData) error {
 		},
 		Vsock: &api.VsockConfig{
 			Cid:    3,
-			Socket: "channel.vsock",
+			Socket: filepath.Join(tmpdir, "channel.sock"),
 		},
 		Payload: api.PayloadConfig{
 			Cmdline: new("console=hvc0 root=/dev/vda rw init=/clowder/init"),
