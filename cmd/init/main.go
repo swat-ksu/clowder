@@ -3,17 +3,21 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
+	"sync"
 	"syscall"
-	"time"
 
 	"charm.land/log/v2"
 
+	"github.com/creack/pty"
 	"github.com/mdlayher/vsock"
 )
 
-func mountFS(path string, source string, fsType string) {
+func mount(path string, source string, fsType string) {
 	if err := os.MkdirAll(path, 0755); err != nil {
 		log.Fatal("mkdir", "path", path, "error", err)
 	}
@@ -23,20 +27,26 @@ func mountFS(path string, source string, fsType string) {
 	}
 }
 
-func setupMounts() {
-	mountFS("/proc", "proc", "proc")
-	mountFS("/sys", "sysfs", "sysfs")
-	mountFS("/dev", "devtmpfs", "devtmpfs")
-}
+func setupEssentialMounts() {
+	mount("/dev", "devtmpfs", "devtmpfs")
+	mount("/newroot", "/dev/vdb", "ext4")
 
-func switchRoot() {
-	// Mount /dev/vdb
-	// syscall.Chroot()
+	if err := syscall.Chroot("/newroot"); err != nil {
+		log.Fatal("chroot /newroot", "error", err)
+	}
+
+	if err := os.Chdir("/"); err != nil {
+		log.Fatal("chdir /", "error", err)
+	}
+
+	mount("/proc", "proc", "proc")
+	mount("/sys", "sysfs", "sysfs")
+	mount("/dev", "devtmpfs", "devtmpfs")
+	mount("/dev/pts", "devpts", "devpts")
 }
 
 func main() {
-	setupMounts()
-	switchRoot()
+	setupEssentialMounts()
 
 	conn, err := vsock.Dial(2, 4321, nil)
 	if err != nil {
@@ -53,18 +63,28 @@ func main() {
 func handle(conn net.Conn) error {
 	defer conn.Close()
 
-	// f, err := pty.Start(exec.Command("/bin/sh"))
-	// if err != nil {
-	// 	return err
-	// }
-	// defer f.Close()
+	cmd := exec.Command("/bin/sh")
 
-	for {
-		_, err := conn.Write([]byte("hello"))
-		if err != nil {
-			return err
-		}
-
-		time.Sleep(time.Second)
+	f, err := pty.Start(cmd)
+	if err != nil {
+		return fmt.Errorf("starting pty: %w", err)
 	}
+	defer f.Close()
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() { io.Copy(f, conn) })
+	wg.Go(func() { io.Copy(conn, f) })
+
+	wg.Wait()
+
+	if err := cmd.Process.Kill(); err != nil {
+		return fmt.Errorf("killing process: %w", err)
+	}
+
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("waiting for process: %w", err)
+	}
+
+	return nil
 }

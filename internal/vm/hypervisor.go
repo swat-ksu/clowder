@@ -3,11 +3,13 @@ package vm
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"charm.land/log/v2"
@@ -77,7 +79,7 @@ func NewHypervisor(tmpdir string) (hypervisor *Hypervisor, err error) {
 	return &Hypervisor{cmd, client}, nil
 }
 
-func (h *Hypervisor) Run(tmpdir string, data *VmData) error {
+func (h *Hypervisor) Run(tmpdir string, data *VmData, stdin io.Reader, stdout io.Writer) error {
 	ctx := context.Background()
 
 	ping, err := h.client.GetVmmPingWithResponse(ctx)
@@ -100,22 +102,26 @@ func (h *Hypervisor) Run(tmpdir string, data *VmData) error {
 	go func() error {
 		defer listener.Close()
 
+		stopListenerClose := context.AfterFunc(ctx, func() { listener.Close() })
+		defer stopListenerClose()
+
 		conn, err := listener.Accept()
 		if err != nil {
 			return fmt.Errorf("accepting vsock connection: %w", err)
 		}
 		defer conn.Close()
 
-		buf := make([]byte, 1024)
+		stopConnClose := context.AfterFunc(ctx, func() { conn.Close() })
+		defer stopConnClose()
 
-		for {
-			n, err := conn.Read(buf)
-			if err != nil {
-				return fmt.Errorf("reading vsock connection: %w", err)
-			}
+		var wg sync.WaitGroup
 
-			fmt.Printf("Received: %s\n", string(buf[:n]))
-		}
+		wg.Go(func() { io.Copy(stdout, conn) })
+		wg.Go(func() { io.Copy(conn, stdin) })
+
+		wg.Wait()
+
+		return nil
 	}()
 
 	body := api.CreateVMJSONRequestBody{
