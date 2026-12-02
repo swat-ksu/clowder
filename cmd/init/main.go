@@ -17,13 +17,18 @@ import (
 	"github.com/mdlayher/vsock"
 )
 
-func mount(path string, source string, fsType string) {
-	if err := os.MkdirAll(path, 0755); err != nil {
-		log.Fatal("mkdir", "path", path, "error", err)
+func main() {
+	setupEssentialMounts()
+
+	conn, err := vsock.Dial(2, 4321, nil)
+	if err != nil {
+		log.Fatal("dial", "error", err)
 	}
 
-	if err := syscall.Mount(source, path, fsType, 0, ""); err != nil {
-		log.Fatal("mount", "path", path, "error", err)
+	log.Print("Connected", "address", conn.RemoteAddr())
+
+	if err := handle(conn); err != nil {
+		log.Fatal("handle", "error", err)
 	}
 }
 
@@ -45,18 +50,13 @@ func setupEssentialMounts() {
 	mount("/dev/pts", "devpts", "devpts")
 }
 
-func main() {
-	setupEssentialMounts()
-
-	conn, err := vsock.Dial(2, 4321, nil)
-	if err != nil {
-		log.Fatal("dial", "error", err)
+func mount(path string, source string, fsType string) {
+	if err := os.MkdirAll(path, 0755); err != nil {
+		log.Fatal("mkdir", "path", path, "error", err)
 	}
 
-	log.Print("Connected", "address", conn.RemoteAddr())
-
-	if err := handle(conn); err != nil {
-		log.Fatal("handle", "error", err)
+	if err := syscall.Mount(source, path, fsType, 0, ""); err != nil {
+		log.Fatal("mount", "path", path, "error", err)
 	}
 }
 
@@ -73,8 +73,8 @@ func handle(conn net.Conn) error {
 
 	var wg sync.WaitGroup
 
-	wg.Go(func() { io.Copy(f, conn) })
-	wg.Go(func() { io.Copy(conn, f) })
+	wg.Go(func() { io.Copy(f, conn); f.Close() })
+	wg.Go(func() { io.Copy(conn, f); conn.Close() })
 
 	wg.Wait()
 

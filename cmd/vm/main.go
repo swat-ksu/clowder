@@ -33,7 +33,7 @@ func main() {
 		wish.WithAddress(net.JoinHostPort(host, port)),
 		wish.WithHostKeyPath(".ssh/id_ed25519"),
 		wish.WithMiddleware(
-			vmMiddleware(),
+			vmMiddleware,
 			activeterm.Middleware(),
 			logging.Middleware(),
 		),
@@ -67,46 +67,46 @@ func main() {
 	}
 }
 
-func vmMiddleware() wish.Middleware {
-	return func(next ssh.Handler) ssh.Handler {
-		return func(s ssh.Session) {
-			vmConnection(s)
+func vmMiddleware(next ssh.Handler) ssh.Handler {
+	return func(s ssh.Session) {
+		if err := vmConnection(s); err != nil {
+			log.Error("VM connection", "error", err)
 		}
 	}
 }
 
 func vmConnection(sess ssh.Session) error {
+	ctx, cancel := context.WithCancel(sess.Context())
+	defer cancel()
+
 	_, _, ok := sess.Pty()
 	if !ok {
 		panic("middleware should've enforced PTY")
 	}
 
-	tmpdir, err := os.MkdirTemp("data", "vm-*")
-	if err != nil {
-		return fmt.Errorf("creating tempdir: %w", err)
-	}
-	defer os.RemoveAll(tmpdir)
-
-	data, err := vm.MakeVmData(tmpdir)
+	data, err := vm.MakeVmData()
 	if err != nil {
 		return fmt.Errorf("pulling data: %w", err)
 	}
+	defer data.Cleanup()
 
-	hypervisor, err := vm.NewHypervisor(tmpdir)
+	hypervisor, err := vm.NewHypervisor(ctx, data)
 	if err != nil {
 		return fmt.Errorf("creating hypervisor: %w", err)
 	}
 	defer hypervisor.Close()
 
-	if err := hypervisor.Run(tmpdir, data, sess, sess); err != nil {
+	go func() {
+		if err := vm.CreateVSockServer(ctx, data, sess, sess); err != nil {
+			log.Error("vsock connection", "error", err)
+		}
+	}()
+
+	if err := hypervisor.Create(ctx, data); err != nil {
 		return fmt.Errorf("run: %w", err)
 	}
 
-	<-sess.Context().Done()
-
-	if err := sess.Exit(0); err != nil {
-		log.Error("Could not exit connection", "error", err)
-	}
+	<-ctx.Done()
 
 	return nil
 }

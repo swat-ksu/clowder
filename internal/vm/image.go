@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -18,12 +19,18 @@ import (
 )
 
 type VmData struct {
+	tmpdir string
 	rootfs string
 	initfs string
 	cfg    *v1.ConfigFile
 }
 
-func MakeVmData(tmpdir string) (*VmData, error) {
+func MakeVmData() (*VmData, error) {
+	tmpdir, err := os.MkdirTemp("data", "vm-*")
+	if err != nil {
+		return nil, fmt.Errorf("creating tempdir: %w", err)
+	}
+
 	ref, err := name.ParseReference("alpine:latest")
 	if err != nil {
 		return nil, fmt.Errorf("parsing reference: %w", err)
@@ -59,7 +66,13 @@ func MakeVmData(tmpdir string) (*VmData, error) {
 		return nil, fmt.Errorf("making initfs: %w", err)
 	}
 
-	return &VmData{rootfs, initfs, cfg}, nil
+	return &VmData{tmpdir, rootfs, initfs, cfg}, nil
+}
+
+func (v *VmData) Cleanup() {
+	if err := os.RemoveAll(v.tmpdir); err != nil {
+		log.Error("Deleting tempdir", "error", err)
+	}
 }
 
 func makeInitTar() (io.Reader, error) {

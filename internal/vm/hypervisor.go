@@ -3,13 +3,11 @@ package vm
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"charm.land/log/v2"
@@ -22,10 +20,10 @@ type Hypervisor struct {
 	client *api.ClientWithResponses
 }
 
-func NewHypervisor(tmpdir string) (hypervisor *Hypervisor, err error) {
-	socketPath := filepath.Join(tmpdir, "cloud-hypervisor.sock")
+func NewHypervisor(ctx context.Context, data *VmData) (hypervisor *Hypervisor, err error) {
+	socketPath := filepath.Join(data.tmpdir, "cloud-hypervisor.sock")
 
-	cmd := exec.Command("cloud-hypervisor", "--api-socket", "path="+socketPath)
+	cmd := exec.CommandContext(ctx, "cloud-hypervisor", "--api-socket", "path="+socketPath)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
@@ -41,10 +39,10 @@ func NewHypervisor(tmpdir string) (hypervisor *Hypervisor, err error) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(75 * time.Millisecond)
 	defer ticker.Stop()
 
 	var d net.Dialer
@@ -76,58 +74,27 @@ func NewHypervisor(tmpdir string) (hypervisor *Hypervisor, err error) {
 		return nil, fmt.Errorf("creating API client: %w", err)
 	}
 
-	return &Hypervisor{cmd, client}, nil
-}
-
-func (h *Hypervisor) Run(tmpdir string, data *VmData, stdin io.Reader, stdout io.Writer) error {
-	ctx := context.Background()
-
-	ping, err := h.client.GetVmmPingWithResponse(ctx)
+	ping, err := client.GetVmmPingWithResponse(ctx)
 	if err != nil {
-		return fmt.Errorf("pinging Cloud Hypervisor: %w", err)
+		return nil, fmt.Errorf("pinging Cloud Hypervisor: %w", err)
 	}
 	if ping.StatusCode() != http.StatusOK {
-		return fmt.Errorf("pinging Cloud Hypervisor status: %v", ping.StatusCode())
+		return nil, fmt.Errorf("pinging Cloud Hypervisor status: %v", ping.StatusCode())
 	}
 
 	log.Print("ping", "data", ping.JSON200)
 
-	vsockPath := filepath.Join(tmpdir, "channel.sock_4321")
+	h := &Hypervisor{cmd, client}
+	cmd.Cancel = h.Close
 
-	listener, err := net.Listen("unix", vsockPath)
-	if err != nil {
-		return fmt.Errorf("listening on %v: %w", vsockPath, err)
-	}
+	return h, nil
+}
 
-	go func() error {
-		defer listener.Close()
-
-		stopListenerClose := context.AfterFunc(ctx, func() { listener.Close() })
-		defer stopListenerClose()
-
-		conn, err := listener.Accept()
-		if err != nil {
-			return fmt.Errorf("accepting vsock connection: %w", err)
-		}
-		defer conn.Close()
-
-		stopConnClose := context.AfterFunc(ctx, func() { conn.Close() })
-		defer stopConnClose()
-
-		var wg sync.WaitGroup
-
-		wg.Go(func() { io.Copy(stdout, conn) })
-		wg.Go(func() { io.Copy(conn, stdin) })
-
-		wg.Wait()
-
-		return nil
-	}()
-
+func (h *Hypervisor) Create(ctx context.Context, data *VmData) error {
 	body := api.CreateVMJSONRequestBody{
 		Console: &api.ConsoleConfig{
 			Mode:   api.ConsoleModeSocket,
-			Socket: new(filepath.Join(tmpdir, "console.sock")),
+			Socket: new(filepath.Join(data.tmpdir, "console.sock")),
 		},
 		Cpus: &api.CpusConfig{
 			BootVcpus: 1,
@@ -148,7 +115,7 @@ func (h *Hypervisor) Run(tmpdir string, data *VmData, stdin io.Reader, stdout io
 		},
 		Vsock: &api.VsockConfig{
 			Cid:    3,
-			Socket: filepath.Join(tmpdir, "channel.sock"),
+			Socket: filepath.Join(data.tmpdir, "channel.sock"),
 		},
 		Payload: api.PayloadConfig{
 			Cmdline: new("console=hvc0 root=/dev/vda rw init=/clowder/init"),
@@ -185,8 +152,17 @@ func (h *Hypervisor) Run(tmpdir string, data *VmData, stdin io.Reader, stdout io
 	return nil
 }
 
+func (h *Hypervisor) Wait() error {
+	if err := h.cmd.Wait(); err != nil {
+		return fmt.Errorf("waiting for Cloud Hypervisor: %w", err)
+	}
+
+	return nil
+}
+
 func (h *Hypervisor) Close() error {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
 
 	shutdown, err := h.client.ShutdownVMMWithResponse(ctx)
 	if err != nil {
@@ -194,10 +170,6 @@ func (h *Hypervisor) Close() error {
 	}
 	if shutdown.StatusCode() != http.StatusNoContent {
 		return fmt.Errorf("shutting down Cloud Hypervisor status: %v", shutdown.StatusCode())
-	}
-
-	if err := h.cmd.Wait(); err != nil {
-		return fmt.Errorf("waiting for Cloud Hypervisor: %w", err)
 	}
 
 	return nil
